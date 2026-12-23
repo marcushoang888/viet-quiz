@@ -1,6 +1,6 @@
 // Game rules. No network code here: server.js runs it on Node, the preview page runs it in the browser.
 (function (root) {
-  const ANIMALS = 12, MAX_TEAMS = 60, READY_MS = 5000, GRACE_MS = 400, IDLE_MS = 3 * 3600e3;
+  const ANIMALS = 12, MAX_PLAYERS = 150, READY_MS = 5000, GRACE_MS = 400, IDLE_MS = 3 * 3600e3;
   const clean = (s) => String(s ?? '').normalize('NFC').replace(/[\p{C}\s]+/gu, ' ').trim();
 
   function makeHub({ questions, random = Math.random, now = Date.now, demo = false }) {
@@ -13,7 +13,8 @@
     }
     const q = (r) => questions[r.qi];
     const online = (r) => [...r.teams.values()].filter((t) => t.conn);
-    // Higher score first; on a tie the team that used less time leads.
+    // Everyone plays for themselves: each entry in r.teams is one player with a phone.
+    // Higher score first; on a tie the player who used less time leads.
     const ranked = (r) => [...r.teams.values()].sort((a, b) => b.score - a.score || a.time - b.time || a.no - b.no);
 
     function question(r) {
@@ -42,8 +43,6 @@
     const tellHost = (r) => r.host?.send(hostView(r));
     const tellTeams = (r) => { for (const t of r.teams.values()) t.conn?.send(teamView(r, t)); };
     const tell = (r) => { tellHost(r); tellTeams(r); };
-    const taken = (r) => [...r.teams.values()].map((t) => t.av);
-    const tellPeeks = (r) => { for (const c of r.peeks) c.send({ t: 'room', pin: r.pin, taken: taken(r) }); };
 
     function go(r, phase, ms, next) {
       clearTimeout(r.timer); r.timer = null; r.phase = phase; r.start = now(); r.end = r.start + (ms || 0);
@@ -98,7 +97,7 @@
         }
         if (m.t === 'peek') {                       // a phone typed a PIN and wants to see which animals are free
           const r = rooms.get(clean(m.pin).replace(/\s/g, '')); if (!r) return err('nopin');
-          leave(); peek = r; r.peeks.add(c); return c.send({ t: 'room', pin: r.pin, taken: taken(r) });
+          leave(); peek = r; r.peeks.add(c); return c.send({ t: 'room', pin: r.pin, taken: [] });   // several players may share a puppet
         }
         if (m.t === 'join') {
           const r = rooms.get(String(m.pin)); if (!r) return err('nopin');
@@ -107,22 +106,21 @@
             if (m.id && !m.name) return err('kicked');
             const name = Array.from(clean(m.name)).slice(0, 18).join('').trim(); if (!name) return err('name');
             if ([...r.teams.values()].some((o) => o.name.toLowerCase() === name.toLowerCase())) return err('nametaken');
-            if (r.teams.size >= MAX_TEAMS) return err('full');
-            const av = Number.isInteger(m.av) && m.av >= 0 && m.av < ANIMALS ? m.av : 0, used = new Set(taken(r));
-            if (used.has(av) && used.size < ANIMALS) { c.send({ t: 'room', pin: r.pin, taken: [...used] }); return err('avtaken'); }
+            if (r.teams.size >= MAX_PLAYERS) return err('full');
+            const av = Number.isInteger(m.av) && m.av >= 0 && m.av < ANIMALS ? m.av : 0;
             t = { id: token(), name, av, conn: null, score: 0, time: 0, gain: 0, was: 0, pick: null, no: Math.max(-1, ...[...r.teams.values()].map((o) => o.no)) + 1 };
             r.teams.set(t.id, t);
           }
           leave(); if (t.conn && t.conn !== c) t.conn.send({ t: 'gone', why: 'moved' });
           role = 'team'; room = r; team = t; t.conn = c; r.touched = now();
-          c.send({ t: 'joined', pin: r.pin, id: t.id, name: t.name, av: t.av }); tellPeeks(r); return tell(r);
+          c.send({ t: 'joined', pin: r.pin, id: t.id, name: t.name, av: t.av }); return tell(r);
         }
         if (role === 'team') {
           if (m.t === 'answer' && room.phase === 'ask' && !team.pick && m.n === room.qi + 1 && Number.isInteger(m.i) && m.i >= 0 && m.i < q(room).options.length) {
             team.pick = { i: m.i, ms: Math.min(Math.max(0, now() - room.start), q(room).seconds * 1000) };
             c.send(teamView(room, team)); tellHost(room);
           }
-          if (m.t === 'quit') { const r = room; r.teams.delete(team.id); team.conn = null; role = room = team = null; tell(r); tellPeeks(r); }
+          if (m.t === 'quit') { const r = room; r.teams.delete(team.id); team.conn = null; role = room = team = null; tell(r); }
           return;
         }
         if (role !== 'host') return;
@@ -137,7 +135,7 @@
         } else if (m.t === 'again' && p === 'podium') reset(r);
         else if (m.t === 'kick') {
           const t = r.teams.get(String(m.id)); if (!t) return;
-          r.teams.delete(t.id); t.conn?.send({ t: 'gone', why: 'kicked' }); tell(r); tellPeeks(r);
+          r.teams.delete(t.id); t.conn?.send({ t: 'gone', why: 'kicked' }); tell(r);
         } else if (demo && m.t === 'jump') {        // preview page only
           clearTimeout(r.timer); r.qi = m.qi - 1; nextQuestion(r);
         }
